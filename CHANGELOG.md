@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.1.2] 2026-12-03
+
+- Skip files published to a local `--outdir` (or any non-S3 destination) instead of treating their first path segment as a bucket. Previously, publishing to e.g. `/mnt/runners/.../output` checked bucket `mnt` for every file, logging a 403 and a full stack trace at ERROR each time
+- Check each bucket's access once per run instead of once per published file
+- Log an inaccessible bucket as a single WARN line, without a stack trace
+
 ## [1.1.1] 2026-11-18
 
 - Packages for `s3://` outdirs now reference the published outputs in place (pinned to their S3 version IDs) instead of copying every output to the head node's temp dir and uploading it again. Only nf-quilt's generated files (README, summary, metadata) are uploaded

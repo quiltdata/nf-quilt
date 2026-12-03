@@ -244,7 +244,8 @@ class QuiltPackage {
         try {
             key.listRecursively()
         } catch (IOException e) {
-            log.error("isBucketAccessible: failed to check $bucket", e)
+            String cause = e.cause ? ": ${e.cause.message}" : ''
+            log.warn("isBucketAccessible: cannot access bucket `$bucket`, skipping it: ${e.message}${cause}")
             return false
         }
         return true

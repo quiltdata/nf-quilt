@@ -26,6 +26,7 @@ import nextflow.quilt.jep.QuiltPackage.RemoteEntry
 //import spock.lang.Ignore
 
 import java.nio.file.Paths
+import java.util.concurrent.atomic.AtomicInteger
 import java.nio.file.Path
 import groovy.transform.CompileDynamic
 
@@ -99,10 +100,12 @@ class QuiltObserverTest extends QuiltSpecification {
         observer.countPublishedPaths() == 0
 
         when:
-        // local path (treated as overlay)
+        // local path (not packaged, and its first segment is not checked as a bucket)
+        int checked = observer.countCheckedBuckets()
         observer.onFilePublish(localPath)
         then:
         observer.countPublishedPaths() == 0
+        observer.countCheckedBuckets() == checked
 
         when:
         // valid bucket
@@ -181,7 +184,7 @@ class QuiltObserverTest extends QuiltSpecification {
         given:
         QuiltObserver observer = makeObserver()
         String name = "overlay${System.nanoTime()}"
-        Path destination = Paths.get("/${writeBucket}/test/${name}/run/out.txt")
+        Path destination = s3Path("/${writeBucket}/test/${name}/run/out.txt")
         Path source = Files.createTempFile('out', '.txt')
         Files.writeString(source, 'published output')
 
@@ -196,6 +199,43 @@ class QuiltObserverTest extends QuiltSpecification {
         cleanup:
         pathify?.pkg?.reset()
         Files.deleteIfExists(source)
+    }
+
+    void 'onFilePublish skips a local outdir without checking a bucket'() {
+        given:
+        QuiltObserver observer = makeObserver()
+        Path destination = Paths.get('/mnt/runners/work/output/fastqc/out.txt')
+
+        when:
+        observer.onFilePublish(destination, destination)
+        observer.onFilePublish(destination.resolveSibling('other.txt'), null)
+
+        then:
+        observer.countCheckedBuckets() == 0
+        observer.countPublishedPaths() == 0
+    }
+
+    void 'isBucketAccessible checks each bucket once per run'() {
+        given:
+        QuiltObserver observer = new QuiltObserver()
+        AtomicInteger checks = new AtomicInteger()
+        Closure<QuiltPathify> pathify = { String p ->
+            new QuiltPathify(Paths.get(p)) {
+                @Override
+                boolean isBucketAccessible() {
+                    checks.incrementAndGet()
+                    return p.startsWith('/good/')
+                }
+            }
+        }
+
+        expect:
+        !observer.isBucketAccessible(pathify('/bad/pre/suf/a.txt'))
+        !observer.isBucketAccessible(pathify('/bad/pre/suf/b.txt'))
+        observer.isBucketAccessible(pathify('/good/pre/suf/a.txt'))
+        observer.isBucketAccessible(pathify('/good/other/pkg/b.txt'))
+        checks.get() == 2
+        observer.countCheckedBuckets() == 2
     }
 
 }

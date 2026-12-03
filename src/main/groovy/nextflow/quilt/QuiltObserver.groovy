@@ -20,6 +20,7 @@ import nextflow.trace.TraceObserver
 
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.locks.Lock
 import java.util.concurrent.locks.ReentrantLock
 
@@ -43,6 +44,17 @@ class QuiltObserver implements TraceObserver {
     final private Map<String,QuiltPathify> publishedPaths = [:]
     // package key -> number of published files that could not be added to it
     final private Map<String,Integer> failedCopies = [:]
+    // bucket -> whether it is accessible; checked once per run, not per file
+    final private Map<String,Boolean> bucketAccess = new ConcurrentHashMap<>()
+
+    boolean isBucketAccessible(QuiltPathify pathify) {
+        String bucket = pathify.path?.getBucket() ?: ''
+        return bucketAccess.computeIfAbsent(bucket) { String b -> pathify.isBucketAccessible() }
+    }
+
+    int countCheckedBuckets() {
+        return bucketAccess.size()
+    }
 
     boolean checkExtractedPath(QuiltPathify pathify) {
         String key = pathify.pkgKey()
@@ -81,8 +93,12 @@ class QuiltObserver implements TraceObserver {
             log.warn('onFilePublish: no session intialized')
             return
         }
+        if (!QuiltPathify.isPackageable(destination)) {
+            log.debug("onFilePublish: skipping non-S3 destination $destination")
+            return
+        }
         QuiltPathify pathify = new QuiltPathify(destination)
-        if (!pathify.isBucketAccessible()) {
+        if (!isBucketAccessible(pathify)) {
             log.debug("onFilePublish.isBucketAccessible[false]: $pathify")
             return
         }
