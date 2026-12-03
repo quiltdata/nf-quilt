@@ -316,7 +316,7 @@ class QuiltPathifyTest extends QuiltSpecification {
         expect: 'quilt+s3, s3 and local package-named paths are packaged'
         QuiltPathify.isPackageable(QuiltPathFactory.parse('quilt+s3://bkt#package=pre%2fsuf&path=a'))
         QuiltPathify.isPackageable(s3Path('/bkt/pre/suf/run/a.txt'))
-        QuiltPathify.isPackageable(Paths.get('/tmp/quilt+s3:/bkt#package=pre%2fsuf'))
+        QuiltPathify.isPackageable(Paths.get('cache', 'bkt#package=pre%2fsuf'))
 
         and: 'local outdirs are not'
         !QuiltPathify.isPackageable(Paths.get('/mnt/runners/work/output/a.txt'))

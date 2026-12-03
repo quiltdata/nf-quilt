@@ -220,7 +220,7 @@ class QuiltObserverTest extends QuiltSpecification {
         QuiltObserver observer = new QuiltObserver()
         AtomicInteger checks = new AtomicInteger()
         Closure<QuiltPathify> pathify = { String p ->
-            new QuiltPathify(Paths.get(p)) {
+            new QuiltPathify(s3Path(p)) {
                 @Override
                 boolean isBucketAccessible() {
                     checks.incrementAndGet()
