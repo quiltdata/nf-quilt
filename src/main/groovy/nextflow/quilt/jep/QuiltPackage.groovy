@@ -49,8 +49,9 @@ import com.quiltdata.quiltcore.Namespace
 import com.quiltdata.quiltcore.Manifest
 import com.quiltdata.quiltcore.S3ClientStore
 import com.quiltdata.quiltcore.key.LocalPhysicalKey
-import com.quiltdata.quiltcore.key.PhysicalKey
 import com.quiltdata.quiltcore.key.S3PhysicalKey
+import software.amazon.awssdk.core.exception.SdkException
+import software.amazon.awssdk.core.exception.SdkServiceException
 import software.amazon.awssdk.core.sync.RequestBody
 import software.amazon.awssdk.services.s3.S3Client
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest
@@ -240,15 +241,42 @@ class QuiltPackage {
     }
 
     boolean isBucketAccessible() {
+        return bucketAccess() == Boolean.TRUE
+    }
+
+    /**
+     * Whether this package's bucket can be listed.
+     *
+     * @return true if it can; false if S3 refused the request (a 4xx other
+     *   than timeout/throttling, e.g. 403 AccessDenied or 404 NoSuchBucket),
+     *   which won't change during a run; null if the check itself failed
+     *   (throttling, 5xx, network, credentials), so it is worth retrying
+     */
+    Boolean bucketAccess() {
         S3PhysicalKey key = new S3PhysicalKey(bucket, '', null)
         try {
             key.listRecursively()
-        } catch (IOException e) {
-            String cause = e.cause ? ": ${e.cause.message}" : ''
-            log.warn("isBucketAccessible: cannot access bucket `$bucket`, skipping it: ${e.message}${cause}")
-            return false
+        } catch (IOException | SdkException e) {
+            Throwable cause = e.cause && e.cause != e ? e.cause : null
+            String reason = cause ? "${e}; caused by ${cause}" : "${e}"
+            if (isDefiniteRefusal(e)) {
+                log.warn("isBucketAccessible: cannot access bucket `$bucket`, skipping it: ${reason}")
+                return false
+            }
+            log.warn("isBucketAccessible: could not check bucket `$bucket`: ${reason}")
+            return null
         }
         return true
+    }
+
+    static boolean isDefiniteRefusal(Throwable e) {
+        for (Throwable t = e; t != null; t = (t.cause == t ? null : t.cause)) {
+            if (t instanceof SdkServiceException) {
+                int status = ((SdkServiceException) t).statusCode()
+                return status >= 400 && status < 500 && status != 408 && status != 429
+            }
+        }
+        return false
     }
 
     Path packageDest() {

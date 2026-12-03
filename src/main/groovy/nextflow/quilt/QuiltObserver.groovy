@@ -44,12 +44,40 @@ class QuiltObserver implements TraceObserver {
     final private Map<String,QuiltPathify> publishedPaths = [:]
     // package key -> number of published files that could not be added to it
     final private Map<String,Integer> failedCopies = [:]
-    // bucket -> whether it is accessible; checked once per run, not per file
+    // A bucket check that fails without a definite answer (throttling,
+    // timeout, network) is retried on later files, up to this many times
+    static final int MAX_BUCKET_CHECKS = 3
+    // bucket -> definite access result, remembered for the rest of the run
     final private Map<String,Boolean> bucketAccess = new ConcurrentHashMap<>()
+    // bucket -> checks so far that failed without a definite answer
+    final private Map<String,Integer> bucketCheckFailures = new ConcurrentHashMap<>()
 
+    /**
+     * Check each bucket once per run, not once per published file. Only
+     * definite results are remembered: accessible, or refused by S3 (e.g. 403).
+     * A check that fails for another reason is retried on the next file, so
+     * one transient error doesn't disable packaging for the whole run.
+     *
+     * The S3 call runs outside any lock, so concurrent first publishes to a
+     * bucket may each check it; the first stored result wins.
+     */
     boolean isBucketAccessible(QuiltPathify pathify) {
         String bucket = pathify.path?.getBucket() ?: ''
-        return bucketAccess.computeIfAbsent(bucket) { String b -> pathify.isBucketAccessible() }
+        Boolean known = bucketAccess.get(bucket)
+        if (known != null) {
+            return known
+        }
+        Boolean result = pathify.bucketAccess()
+        if (result == null) {
+            int failures = bucketCheckFailures.merge(bucket, 1) { Integer a, Integer b -> a + b }
+            if (failures < MAX_BUCKET_CHECKS) {
+                return false
+            }
+            log.warn("isBucketAccessible: giving up on bucket `$bucket` after $failures failed checks")
+            result = false
+        }
+        Boolean stored = bucketAccess.putIfAbsent(bucket, result)
+        return stored != null ? stored : result
     }
 
     int countCheckedBuckets() {

@@ -241,12 +241,17 @@ class QuiltPathify  {
     }
 
     boolean isBucketAccessible() {
+        return bucketAccess() == Boolean.TRUE
+    }
+
+    /** @see QuiltPackage#bucketAccess(): true, false (definite), or null (retry) */
+    Boolean bucketAccess() {
         // ignore internal publishing from work dir
         if (path.getBucket() == 'home') {
             log.warn('isBucketAccessible: ignoring `home` bucket')
             return false
         }
-        return pkg.isBucketAccessible()
+        return pkg.bucketAccess()
     }
 
     String pkgKey() {

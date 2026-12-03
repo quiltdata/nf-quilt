@@ -95,14 +95,14 @@ class QuiltObserverTest extends QuiltSpecification {
 
         when:
         // no source
-        observer.onFilePublish(badPath)
+        observer.onFilePublish(badPath, null)
         then:
         observer.countPublishedPaths() == 0
 
         when:
         // local path (not packaged, and its first segment is not checked as a bucket)
         int checked = observer.countCheckedBuckets()
-        observer.onFilePublish(localPath)
+        observer.onFilePublish(localPath, null)
         then:
         observer.countPublishedPaths() == 0
         observer.countCheckedBuckets() == checked
@@ -215,27 +215,58 @@ class QuiltObserverTest extends QuiltSpecification {
         observer.countPublishedPaths() == 0
     }
 
-    void 'isBucketAccessible checks each bucket once per run'() {
+    QuiltPathify stubAccess(String p, AtomicInteger checks, Boolean result) {
+        return new QuiltPathify(s3Path(p)) {
+            @Override
+            Boolean bucketAccess() {
+                checks.incrementAndGet()
+                return result
+            }
+        }
+    }
+
+    void 'isBucketAccessible remembers a definite result for the rest of the run'() {
         given:
         QuiltObserver observer = new QuiltObserver()
         AtomicInteger checks = new AtomicInteger()
-        Closure<QuiltPathify> pathify = { String p ->
-            new QuiltPathify(s3Path(p)) {
-                @Override
-                boolean isBucketAccessible() {
-                    checks.incrementAndGet()
-                    return p.startsWith('/good/')
-                }
-            }
-        }
 
         expect:
-        !observer.isBucketAccessible(pathify('/bad/pre/suf/a.txt'))
-        !observer.isBucketAccessible(pathify('/bad/pre/suf/b.txt'))
-        observer.isBucketAccessible(pathify('/good/pre/suf/a.txt'))
-        observer.isBucketAccessible(pathify('/good/other/pkg/b.txt'))
+        !observer.isBucketAccessible(stubAccess('/bad/pre/suf/a.txt', checks, false))
+        !observer.isBucketAccessible(stubAccess('/bad/pre/suf/b.txt', checks, true))
+        observer.isBucketAccessible(stubAccess('/good/pre/suf/a.txt', checks, true))
+        observer.isBucketAccessible(stubAccess('/good/other/pkg/b.txt', checks, false))
         checks.get() == 2
         observer.countCheckedBuckets() == 2
+    }
+
+    void 'isBucketAccessible retries a check that failed without a definite answer'() {
+        given:
+        QuiltObserver observer = new QuiltObserver()
+        AtomicInteger checks = new AtomicInteger()
+
+        expect: 'a transient failure is not remembered'
+        !observer.isBucketAccessible(stubAccess('/flaky/pre/suf/a.txt', checks, null))
+        observer.countCheckedBuckets() == 0
+
+        and: 'the next file checks again, and a success is remembered'
+        observer.isBucketAccessible(stubAccess('/flaky/pre/suf/b.txt', checks, true))
+        observer.isBucketAccessible(stubAccess('/flaky/pre/suf/c.txt', checks, null))
+        checks.get() == 2
+    }
+
+    void 'isBucketAccessible gives up after repeated failed checks'() {
+        given:
+        QuiltObserver observer = new QuiltObserver()
+        AtomicInteger checks = new AtomicInteger()
+
+        when:
+        (1..QuiltObserver.MAX_BUCKET_CHECKS + 2).each { int i ->
+            assert !observer.isBucketAccessible(stubAccess("/down/pre/suf/${i}.txt", checks, null))
+        }
+
+        then:
+        checks.get() == QuiltObserver.MAX_BUCKET_CHECKS
+        observer.countCheckedBuckets() == 1
     }
 
 }
