@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.1.4] 2026-12-03
+
+- Add `quilt.exclude`: glob patterns for published files to leave out of the package (#363), e.g. `exclude = ['*.bam', '*.bai', 'tmp/**']`
+  - A pattern without `/` matches the file name at any depth; one with `/` matches the path below the outdir, like `summarize`
+  - Excluded files are not checked or hashed at push time and are not listed in `quilt_summarize.json`; nf-quilt's generated files are never excluded
+
 ## [1.1.3] 2026-12-03
 
 - A packaging error never fails the workflow (#364). Nextflow aborts the run if a publish callback throws anything other than an `Exception` (e.g. `NoClassDefFoundError`, `StackOverflowError`), and does not guard `onFlowCreate` at all; nf-quilt now catches everything in its callbacks, logs it at ERROR, and lets the run continue

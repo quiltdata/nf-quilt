@@ -78,6 +78,9 @@ class QuiltPackage {
     // Outputs already published to this package's bucket (overlay mode)
     private final Map<String,RemoteEntry> remoteEntries =
         Collections.synchronizedMap(new TreeMap<String,RemoteEntry>())
+    // Package keys left out of the next push (`quilt.exclude`)
+    private final Set<String> excludedKeys =
+        Collections.synchronizedSet(new TreeSet<String>())
 
     /**
      * Where a published output lives in the bucket, and the task's local copy
@@ -199,7 +202,39 @@ class QuiltPackage {
     void reset() {
         deleteDirectory(this.folder)
         remoteEntries.clear()
+        excludedKeys.clear()
         setup()
+    }
+
+    /** Leave these package keys out of the pushed package. */
+    void excludeKeys(Collection<String> keys) {
+        excludedKeys.addAll(keys)
+    }
+
+    Set<String> getExcludedKeys() {
+        synchronized (excludedKeys) {
+            return new TreeSet<String>(excludedKeys)
+        }
+    }
+
+    /**
+     * {@code m} without the given `/`-separated keys, or {@code m} itself if
+     * none are in it. BuildFromDir keys use the OS separator (`sub\\a` on Windows).
+     */
+    static Manifest withoutKeys(Manifest m, Set<String> keys) {
+        Closure<Boolean> excluded = { String key -> keys.contains(key.replace('\\', '/')) }
+        SortedMap<String,Entry> entries = m.getEntries()
+        if (keys.isEmpty() || !entries.keySet().any(excluded)) {
+            return m
+        }
+        Manifest.Builder builder = Manifest.builder()
+        builder.setMetadata(m.getMetadata())
+        entries.each { String key, Entry entry ->
+            if (!excluded(key)) {
+                builder.addEntry(key, entry)
+            }
+        }
+        return builder.build()
     }
 
     /**
@@ -376,11 +411,15 @@ class QuiltPackage {
         Map<String, Object> user_meta = meta + this.meta as Map<String, Object>
         //     public static Manifest BuildFromDir(Path dir, Object user_meta, String regex) {
 
-        Manifest m = Manifest.BuildFromDir(packageDest(), user_meta, null)
+        Set<String> excluded = getExcludedKeys()
+        if (!excluded.isEmpty()) {
+            log.info("push[${pkgName}]: excluding ${excluded.size()} file(s)")
+        }
+        Manifest m = withoutKeys(Manifest.BuildFromDir(packageDest(), user_meta, null), excluded)
         log.debug("push[${pkgName}]: ${m}")
         try {
             String message = "nf-quilt:${today()}-${msg}"
-            Manifest manifest = remoteEntries.isEmpty()
+            Manifest manifest = getRemoteEntries().keySet().every { String key -> excluded.contains(key) }
                 ? m.push(namespace, message, parsed.workflowName)
                 : pushWithRemote(namespace, m, message, parsed.workflowName)
             log.debug("pushed[${pkgName}]: ${manifest}")
@@ -406,7 +445,10 @@ class QuiltPackage {
         String prefix = namespace.getName()
         S3Client s3 = S3ClientStore.getClient(bucket)
         SortedMap<String,Entry> localEntries = local.getEntries()
-        Map<String,RemoteEntry> remotes = getRemoteEntries()
+        Set<String> excluded = getExcludedKeys()
+        Map<String,RemoteEntry> remotes = getRemoteEntries().findAll { String key, RemoteEntry r ->
+            !excluded.contains(key)
+        }
         // This run's outputs win over files left in packageDest() from an
         // installed earlier revision (as when 1.1.0 copied over them)
         Map<String,Entry> locals = localEntries.findAll { String key, Entry e -> !remotes.containsKey(key) }
