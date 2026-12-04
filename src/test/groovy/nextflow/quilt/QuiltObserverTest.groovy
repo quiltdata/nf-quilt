@@ -318,4 +318,160 @@ class QuiltObserverTest extends QuiltSpecification {
         [null, false]                           | 1     | 'blocked'  // refused after an output was added
     }
 
+    void 'onFilePublish never throws; an Error blocks only that s3 outdir package'() {
+        given: 'a bucket check that throws an Error, which Nextflow would turn into an abort'
+        QuiltObserver observer = scriptedObserver([new NoClassDefFoundError('boom'), true])
+        String failing = "/bkt/pre/error${System.nanoTime()}/run/out.txt"
+        String other = "/bkt2/pre/ok${System.nanoTime()}/run/out.txt"
+        Path source = Files.createTempFile('out', '.txt')
+
+        when:
+        observer.onFilePublish(s3Path(failing), source)
+        observer.onFilePublish(s3Path(other), source)
+
+        then:
+        noExceptionThrown()
+        !observer.shouldPublish(new QuiltPathify(s3Path(failing)).pkgKey())
+        observer.shouldPublish(new QuiltPathify(s3Path(other)).pkgKey())
+
+        cleanup:
+        new QuiltPathify(s3Path(failing)).pkg.reset()
+        new QuiltPathify(s3Path(other)).pkg.reset()
+        Files.deleteIfExists(source)
+    }
+
+    void 'onFilePublish blocks every package when an s3 file fails before its package is known'() {
+        given:
+        QuiltObserver observer = new QuiltObserver() {
+            @Override
+            protected QuiltPathify makePathify(Path destination) {
+                throw new StackOverflowError()
+            }
+        }
+        observer.onFlowCreate(mockSession())
+
+        when:
+        observer.onFilePublish(s3Path('/bkt/pre/suf/out.txt'), null)
+
+        then: 'even one first registered from a quilt+s3 outdir, which may also get s3 outputs'
+        noExceptionThrown()
+        !observer.shouldPublish('bucket#package=quilt%2fpkg')
+
+        when: 'a quilt+s3 file failing before its package is known is already staged'
+        QuiltObserver quiltOnly = new QuiltObserver() {
+            @Override
+            protected QuiltPathify makePathify(Path destination) {
+                throw new StackOverflowError()
+            }
+        }
+        quiltOnly.onFlowCreate(mockSession())
+        quiltOnly.onFilePublish(QuiltPathFactory.parse(SpecURI()), null)
+
+        then:
+        noExceptionThrown()
+        quiltOnly.shouldPublish('bucket#package=quilt%2fpkg')
+    }
+
+    void 'onFlowComplete never throws, and one failing package does not stop the others'() {
+        given:
+        List<String> published = []
+        QuiltObserver observer = new QuiltObserver() {
+            @Override
+            protected QuiltProduct makeProduct(QuiltPathify pathify) {
+                if (pathify.pkgKey().contains('first')) {
+                    throw new OutOfMemoryError('boom')
+                }
+                published << pathify.pkgKey()
+                return null
+            }
+        }
+        observer.onFlowCreate(mockSession(true))
+        QuiltPathify first = new QuiltPathify(s3Path('/bkt/pre/first/out.txt'))
+        QuiltPathify second = new QuiltPathify(s3Path('/bkt/pre/second/out.txt'))
+        observer.addPublishedPath(first.pkgKey(), first)
+        observer.addPublishedPath(second.pkgKey(), second)
+
+        when:
+        observer.onFlowComplete()
+
+        then:
+        noExceptionThrown()
+        published == [second.pkgKey()]
+
+        cleanup:
+        first.pkg.reset()
+        second.pkg.reset()
+    }
+
+    void 'onFlowCreate never throws, and disables packaging if it fails'() {
+        given:
+        Session session = GroovyMock(Session) {
+            getConfig() >> { throw new LinkageError('boom') }
+        }
+        QuiltObserver observer = new QuiltObserver()
+
+        when:
+        observer.onFlowCreate(session)
+        observer.onFilePublish(s3Path('/bkt/pre/suf/out.txt'), null)
+
+        then:
+        noExceptionThrown()
+        observer.countPublishedPaths() == 0
+    }
+
+    void 'onFilePublish never throws even if recording the failure fails, and pushes nothing'() {
+        given:
+        QuiltObserver observer = new QuiltObserver() {
+            @Override
+            protected QuiltPathify makePathify(Path destination) {
+                throw new StackOverflowError()
+            }
+
+            @Override
+            void recordFailedCopy(String key) {
+                throw new OutOfMemoryError('again')
+            }
+        }
+        observer.onFlowCreate(mockSession())
+
+        when:
+        observer.onFilePublish(s3Path('/bkt/pre/suf/out.txt'), null)
+
+        then:
+        noExceptionThrown()
+        !observer.shouldPublish('bucket#package=any%2fpkg')
+    }
+
+    void 'publishPackage never throws, even if the error cannot be printed'() {
+        given: 'an error whose toString fails, as after running out of memory'
+        Throwable unprintable = new OutOfMemoryError() {
+            @Override
+            String toString() {
+                throw new OutOfMemoryError('again')
+            }
+
+            @Override
+            String getMessage() {
+                throw new OutOfMemoryError('again')
+            }
+        }
+        QuiltObserver observer = new QuiltObserver() {
+            @Override
+            protected QuiltProduct makeProduct(QuiltPathify pathify) {
+                throw unprintable
+            }
+        }
+        observer.onFlowCreate(mockSession(true))
+        QuiltPathify target = new QuiltPathify(s3Path('/bkt/pre/unprintable/out.txt'))
+
+        when:
+        observer.publishPackage(target.pkgKey(), target)
+
+        then:
+        noExceptionThrown()
+
+        cleanup:
+        target.pkg.reset()
+    }
+
 }

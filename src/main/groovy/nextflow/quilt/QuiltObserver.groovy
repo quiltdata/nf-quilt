@@ -44,6 +44,10 @@ class QuiltObserver implements TraceObserver {
     final private Map<String,QuiltPathify> publishedPaths = [:]
     // package key -> number of published files that could not be added to it
     final private Map<String,Integer> failedCopies = [:]
+    // failedCopies key for a file that failed before its package was known
+    static final String UNKNOWN_PACKAGE = ''
+    // Set (without allocating) if a failure could not even be recorded
+    private volatile boolean failureUnrecorded = false
     // An inconclusive bucket check (throttling, 5xx, network) is retried on
     // later files, up to this many times; after that the bucket isn't checked
     static final int MAX_BUCKET_CHECKS = 3
@@ -122,26 +126,102 @@ class QuiltObserver implements TraceObserver {
         return publishedPaths.size()
     }
 
+    /*
+     * Packaging must never fail the workflow. Nextflow aborts the run when a
+     * publish callback throws anything but an Exception (PublishDir catches
+     * Throwable and aborts unless `failOnError` is off), and does not guard
+     * onFlowCreate at all. So every callback catches Throwable, logs it at
+     * ERROR, and carries on; a package that may be missing outputs because
+     * of it is not pushed. The handlers themselves can fail (e.g. logging
+     * after an OutOfMemoryError), so they record before logging, and never
+     * throw.
+     */
+
     @Override
     void onFlowCreate(Session session) {
-        log.info("`onFlowCreate` $session")
-        this.session = session
-        this.workDir = session.config.workDir
+        try {
+            log.info("`onFlowCreate` $session")
+            this.session = session
+            this.workDir = session.config.workDir
+        } catch (Throwable e) {
+            this.session = null
+            reportError('onFlowCreate: nf-quilt could not start; no packages will be pushed for this run', e)
+        }
     }
 
     @Override
     void onFilePublish(Path destination, Path source) {
         // Path source may be null, won't work with older versions of Nextflow
-        log.info("onFilePublish.dest:$destination <- src:$source")
-        if (session == null) {
-            log.warn('onFilePublish: no session intialized')
-            return
+        QuiltPathify pathify = null
+        try {
+            log.info("onFilePublish.dest:$destination <- src:$source")
+            if (session == null) {
+                log.warn('onFilePublish: no session intialized')
+                return
+            }
+            if (!QuiltPathify.isPackageable(destination)) {
+                log.debug("onFilePublish: skipping non-S3 destination $destination")
+                return
+            }
+            pathify = makePathify(destination)
+            publishFile(pathify, destination, source)
+        } catch (Throwable e) {
+            try {
+                failedPublish(destination, pathify, e)
+            } catch (Throwable ignored) {
+                // couldn't record which package failed: push none
+                failureUnrecorded = true
+            }
         }
-        if (!QuiltPathify.isPackageable(destination)) {
-            log.debug("onFilePublish: skipping non-S3 destination $destination")
-            return
+    }
+
+    protected QuiltPathify makePathify(Path destination) {
+        return new QuiltPathify(destination)
+    }
+
+    /**
+     * A published file nf-quilt failed on. For an `s3://` outdir the observer
+     * is what adds the file to its package, so the package is not pushed. If
+     * the file can't be traced to a package, no package is: a package's first
+     * file may have come from a `quilt+s3://` outdir, so any could be missing it.
+     * (A `quilt+s3://` file is already in its package's staging folder.)
+     */
+    void failedPublish(Path destination, QuiltPathify pathify, Throwable e) {
+        // Record first: logging is what's likeliest to fail again
+        String key = failedPackageKey(destination, pathify)
+        if (key != null) {
+            recordFailedCopy(key)
         }
-        QuiltPathify pathify = new QuiltPathify(destination)
+        reportError("onFilePublish: could not package $destination; the workflow continues", e)
+    }
+
+    // The package to hold back for a failed file, or null if none needs to be
+    static String failedPackageKey(Path destination, QuiltPathify pathify) {
+        try {
+            if (pathify != null) {
+                return pathify.isOverlay ? pathify.pkgKey() : null
+            }
+            return destination.toUri().getScheme() == 's3' ? UNKNOWN_PACKAGE : null
+        } catch (Throwable ignored) {
+            // can't tell which package (or kind of outdir): block every package
+            return UNKNOWN_PACKAGE
+        }
+    }
+
+    // Log an error; never throws
+    static void reportError(String msg, Throwable e) {
+        try {
+            /* groovylint-disable-next-line Instanceof */
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+            log.error(msg, e)
+        } catch (Throwable ignored) {
+            // nothing left to do safely; never let packaging abort the run
+        }
+    }
+
+    void publishFile(QuiltPathify pathify, Path destination, Path source) {
         if (!isBucketAccessible(pathify)) {
             log.debug("onFilePublish.isBucketAccessible[false]: $pathify")
             // If other outputs of this package were (or are being) added, don't
@@ -202,19 +282,53 @@ class QuiltObserver implements TraceObserver {
             print("\nNOT PUBLISHED: ${key} is missing ${failed} output(s); see errors above\n")
             return false
         }
+        if (failureUnrecorded) {
+            log.error("not publishing ${key}: a published file failed and could not be recorded")
+            print("\nNOT PUBLISHED: ${key} may be missing output(s); see errors above\n")
+            return false
+        }
+        int unknown = countFailedCopies(UNKNOWN_PACKAGE)
+        if (unknown > 0) {
+            log.error("not publishing ${key}: ${unknown} published file(s) failed before their package was known")
+            print("\nNOT PUBLISHED: ${key} may be missing ${unknown} output(s); see errors above\n")
+            return false
+        }
         return true
     }
 
     @Override
     void onFlowComplete() {
-        log.debug("onFlowComplete.publishedPaths[${publishedPaths.size()}]: $publishedPaths")
-        // create a QuiltProduct for each unique package key
-        publishedPaths.each { key, path ->
-            log.debug("onFlowComplete: $key -> $path")
+        try {
+            log.debug("onFlowComplete.publishedPaths[${publishedPaths.size()}]: $publishedPaths")
+            // create a QuiltProduct for each unique package key
+            publishedPaths.each { key, path ->
+                log.debug("onFlowComplete: $key -> $path")
+                publishPackage(key, path)
+            }
+        } catch (Throwable e) {
+            reportError('onFlowComplete: could not publish packages', e)
+        }
+    }
+
+    // One package's failure doesn't stop the others
+    void publishPackage(String key, QuiltPathify pathify) {
+        try {
             if (shouldPublish(key)) {
-                new QuiltProduct(path, session)
+                makeProduct(pathify)
+            }
+        } catch (Throwable e) {
+            // Even building the message can fail (e.g. out of memory); keep going to the next package
+            try {
+                reportError("onFlowComplete: could not publish ${key}", e)
+                print("\nNOT PUBLISHED: ${key}: ${e}; see log for details\n")
+            } catch (Throwable ignored) {
+                // nothing left to do safely
             }
         }
+    }
+
+    protected QuiltProduct makeProduct(QuiltPathify pathify) {
+        return new QuiltProduct(pathify, session)
     }
 
 }
