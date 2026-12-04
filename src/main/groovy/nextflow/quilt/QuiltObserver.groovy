@@ -44,19 +44,23 @@ class QuiltObserver implements TraceObserver {
     final private Map<String,QuiltPathify> publishedPaths = [:]
     // package key -> number of published files that could not be added to it
     final private Map<String,Integer> failedCopies = [:]
-    // A bucket check that fails without a definite answer (throttling,
-    // timeout, network) is retried on later files, up to this many times
+    // An inconclusive bucket check (throttling, 5xx, network) is retried on
+    // later files, up to this many times; after that the bucket isn't checked
     static final int MAX_BUCKET_CHECKS = 3
-    // bucket -> definite access result, remembered for the rest of the run
+    // bucket -> access result, remembered for the rest of the run
     final private Map<String,Boolean> bucketAccess = new ConcurrentHashMap<>()
-    // bucket -> checks so far that failed without a definite answer
+    // bucket -> inconclusive checks so far
     final private Map<String,Integer> bucketCheckFailures = new ConcurrentHashMap<>()
 
     /**
-     * Check each bucket once per run, not once per published file. Only
-     * definite results are remembered: accessible, or refused by S3 (e.g. 403).
-     * A check that fails for another reason is retried on the next file, so
-     * one transient error doesn't disable packaging for the whole run.
+     * Check each bucket once per run, not once per published file.
+     *
+     * The check is only an early-out for buckets S3 definitely refuses
+     * (403/404); those files are skipped. An inconclusive check lets the file
+     * through, so a transient error never drops an output from the package:
+     * every output is HEADed again when the package is pushed, and the push
+     * is refused if any can't be read. Inconclusive checks are retried on
+     * later files, up to MAX_BUCKET_CHECKS, then the bucket isn't checked.
      *
      * The S3 call runs outside any lock, so concurrent first publishes to a
      * bucket may each check it; the first stored result wins.
@@ -67,17 +71,23 @@ class QuiltObserver implements TraceObserver {
         if (known != null) {
             return known
         }
-        Boolean result = pathify.bucketAccess()
+        Boolean result = checkBucket(pathify)
         if (result == null) {
             int failures = bucketCheckFailures.merge(bucket, 1) { Integer a, Integer b -> a + b }
             if (failures < MAX_BUCKET_CHECKS) {
-                return false
+                return true
             }
-            log.warn("isBucketAccessible: giving up on bucket `$bucket` after $failures failed checks")
-            result = false
+            log.warn("isBucketAccessible: no longer checking bucket `$bucket` after $failures inconclusive checks; " +
+                'its outputs are still verified when the package is pushed')
+            result = true
         }
         Boolean stored = bucketAccess.putIfAbsent(bucket, result)
         return stored != null ? stored : result
+    }
+
+    // One S3 check; separate so tests can script the results
+    protected Boolean checkBucket(QuiltPathify pathify) {
+        return pathify.bucketAccess()
     }
 
     int countCheckedBuckets() {
@@ -128,6 +138,11 @@ class QuiltObserver implements TraceObserver {
         QuiltPathify pathify = new QuiltPathify(destination)
         if (!isBucketAccessible(pathify)) {
             log.debug("onFilePublish.isBucketAccessible[false]: $pathify")
+            // Refused only after this package already has outputs: don't push it partial
+            if (pathify.isOverlay && pathify.pkgKey() in publishedPaths) {
+                log.error("onFilePublish: cannot add $destination to $pathify: bucket is not accessible")
+                recordFailedCopy(pathify.pkgKey())
+            }
             return
         }
         if (pathify.isOverlay) {
@@ -153,14 +168,17 @@ class QuiltObserver implements TraceObserver {
             return true
         }
         log.error("addOverlay: could not add $destination to $pathify")
-        String key = pathify.pkgKey()
+        recordFailedCopy(pathify.pkgKey())
+        return false
+    }
+
+    void recordFailedCopy(String key) {
         lock.lock()
         try {
             failedCopies[key] = (failedCopies[key] ?: 0) + 1
         } finally {
             lock.unlock()
         }
-        return false
     }
 
     int countFailedCopies(String key) {

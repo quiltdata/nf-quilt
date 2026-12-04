@@ -245,17 +245,20 @@ class QuiltPackage {
     }
 
     /**
-     * Whether this package's bucket can be listed.
+     * Whether this package's bucket is reachable with the current credentials.
      *
-     * @return true if it can; false if S3 refused the request (a 4xx other
-     *   than timeout/throttling, e.g. 403 AccessDenied or 404 NoSuchBucket),
-     *   which won't change during a run; null if the check itself failed
-     *   (throttling, 5xx, network, credentials), so it is worth retrying
+     * The check is a single HeadBucket request (needs `s3:ListBucket`), made by
+     * quiltcore's region lookup. A successful lookup is cached by
+     * S3ClientStore, so checking the same bucket again costs nothing.
+     *
+     * @return true if it is; false if S3 refused it (403 AccessDenied or
+     *   404 NoSuchBucket), which won't change during a run; null if the check
+     *   was inconclusive (other 4xx such as ExpiredToken or clock skew,
+     *   throttling, 5xx, network, credentials), so it is worth retrying
      */
     Boolean bucketAccess() {
-        S3PhysicalKey key = new S3PhysicalKey(bucket, '', null)
         try {
-            key.listRecursively()
+            S3ClientStore.getClient(bucket)
         } catch (IOException | SdkException e) {
             Throwable cause = e.cause && e.cause != e ? e.cause : null
             String reason = cause ? "${e}; caused by ${cause}" : "${e}"
@@ -269,11 +272,14 @@ class QuiltPackage {
         return true
     }
 
+    // Only 403 and 404 are taken as permanent. Other 4xx can clear up during
+    // a run (400 ExpiredToken, 403 RequestTimeTooSkewed is the exception we
+    // can't tell apart: HeadBucket errors have no body to read a code from)
     static boolean isDefiniteRefusal(Throwable e) {
         for (Throwable t = e; t != null; t = (t.cause == t ? null : t.cause)) {
             if (t instanceof SdkServiceException) {
                 int status = ((SdkServiceException) t).statusCode()
-                return status >= 400 && status < 500 && status != 408 && status != 429
+                return status == 403 || status == 404
             }
         }
         return false

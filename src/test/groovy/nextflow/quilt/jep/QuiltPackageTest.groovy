@@ -473,6 +473,7 @@ class QuiltPackageTest extends QuiltSpecification {
         reason                  | error                                                           | expected
         '403 (wrapped)'         | new IOException('Could not look up bucket', s3Error(403))       | true
         '404 NoSuchBucket'      | s3Error(404)                                                    | true
+        '400 ExpiredToken'      | s3Error(400)                                                    | false
         '429 throttled'         | new IOException('wrapped', s3Error(429))                        | false
         '503 SlowDown'          | new IOException('wrapped', s3Error(503))                        | false
         'client/network error'  | SdkClientException.create('Unable to load credentials')         | false

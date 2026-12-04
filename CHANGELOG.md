@@ -3,7 +3,9 @@
 ## [1.1.2] 2026-12-03
 
 - Skip files published to a local `--outdir` (or any non-S3 destination) instead of treating their first path segment as a bucket. Previously, publishing to e.g. `/mnt/runners/.../output` checked bucket `mnt` for every file, logging a 403 and a full stack trace at ERROR each time
-- Check each bucket's access once per run instead of once per published file. Only a definite answer is remembered (accessible, or refused by S3, e.g. 403 or `NoSuchBucket`); a check that fails from throttling, a 5xx, or a network error is retried on later files (up to 3 times), so one transient error doesn't turn off packaging for the run
+- Check each bucket's access once per run instead of once per published file. The check is a single HeadBucket request
+  - Only a definite refusal (403 or 404 `NoSuchBucket`) skips a bucket's outputs. An inconclusive check (throttling, 5xx, network, other 4xx such as `ExpiredToken`) keeps the output and is retried on later files, up to 3 times; outputs are still verified when the package is pushed
+  - If a bucket is refused after some of a package's outputs were already added, that package is not pushed, rather than pushed with outputs missing
 - Log an inaccessible bucket as a single WARN line with the exception and its cause, without a stack trace
 
 ## [1.1.1] 2026-11-18
