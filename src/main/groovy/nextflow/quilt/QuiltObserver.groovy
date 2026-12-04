@@ -46,6 +46,8 @@ class QuiltObserver implements TraceObserver {
     final private Map<String,Integer> failedCopies = [:]
     // failedCopies key for a file that failed before its package was known
     static final String UNKNOWN_PACKAGE = ''
+    // Set (without allocating) if a failure could not even be recorded
+    private volatile boolean failureUnrecorded = false
     // An inconclusive bucket check (throttling, 5xx, network) is retried on
     // later files, up to this many times; after that the bucket isn't checked
     static final int MAX_BUCKET_CHECKS = 3
@@ -130,7 +132,9 @@ class QuiltObserver implements TraceObserver {
      * Throwable and aborts unless `failOnError` is off), and does not guard
      * onFlowCreate at all. So every callback catches Throwable, logs it at
      * ERROR, and carries on; a package that may be missing outputs because
-     * of it is not pushed.
+     * of it is not pushed. The handlers themselves can fail (e.g. logging
+     * after an OutOfMemoryError), so they record before logging, and never
+     * throw.
      */
 
     @Override
@@ -140,8 +144,8 @@ class QuiltObserver implements TraceObserver {
             this.session = session
             this.workDir = session.config.workDir
         } catch (Throwable e) {
-            reportError('onFlowCreate: nf-quilt could not start; no packages will be pushed for this run', e)
             this.session = null
+            reportError('onFlowCreate: nf-quilt could not start; no packages will be pushed for this run', e)
         }
     }
 
@@ -162,7 +166,12 @@ class QuiltObserver implements TraceObserver {
             pathify = makePathify(destination)
             publishFile(pathify, destination, source)
         } catch (Throwable e) {
-            failedPublish(destination, pathify, e)
+            try {
+                failedPublish(destination, pathify, e)
+            } catch (Throwable ignored) {
+                // couldn't record which package failed: push none
+                failureUnrecorded = true
+            }
         }
     }
 
@@ -178,30 +187,38 @@ class QuiltObserver implements TraceObserver {
      * (A `quilt+s3://` file is already in its package's staging folder.)
      */
     void failedPublish(Path destination, QuiltPathify pathify, Throwable e) {
-        reportError("onFilePublish: could not package $destination; the workflow continues", e)
-        String key = UNKNOWN_PACKAGE
-        try {
-            if (pathify != null) {
-                if (!pathify.isOverlay) {
-                    return
-                }
-                key = pathify.pkgKey()
-            } else if (destination.toUri().getScheme() != 's3') {
-                return
-            }
-        } catch (Throwable ignored) {
-            // can't tell which package (or kind of outdir): block every package
-            key = UNKNOWN_PACKAGE
+        // Record first: logging is what's likeliest to fail again
+        String key = failedPackageKey(destination, pathify)
+        if (key != null) {
+            recordFailedCopy(key)
         }
-        recordFailedCopy(key)
+        reportError("onFilePublish: could not package $destination; the workflow continues", e)
     }
 
-    static void reportError(String msg, Throwable e) {
-        /* groovylint-disable-next-line Instanceof */
-        if (e instanceof InterruptedException) {
-            Thread.currentThread().interrupt()
+    // The package to hold back for a failed file, or null if none needs to be
+    static String failedPackageKey(Path destination, QuiltPathify pathify) {
+        try {
+            if (pathify != null) {
+                return pathify.isOverlay ? pathify.pkgKey() : null
+            }
+            return destination.toUri().getScheme() == 's3' ? UNKNOWN_PACKAGE : null
+        } catch (Throwable ignored) {
+            // can't tell which package (or kind of outdir): block every package
+            return UNKNOWN_PACKAGE
         }
-        log.error(msg, e)
+    }
+
+    // Log an error; never throws
+    static void reportError(String msg, Throwable e) {
+        try {
+            /* groovylint-disable-next-line Instanceof */
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+            log.error(msg, e)
+        } catch (Throwable ignored) {
+            // nothing left to do safely; never let packaging abort the run
+        }
     }
 
     void publishFile(QuiltPathify pathify, Path destination, Path source) {
@@ -265,6 +282,11 @@ class QuiltObserver implements TraceObserver {
             print("\nNOT PUBLISHED: ${key} is missing ${failed} output(s); see errors above\n")
             return false
         }
+        if (failureUnrecorded) {
+            log.error("not publishing ${key}: a published file failed and could not be recorded")
+            print("\nNOT PUBLISHED: ${key} may be missing output(s); see errors above\n")
+            return false
+        }
         int unknown = countFailedCopies(UNKNOWN_PACKAGE)
         if (unknown > 0) {
             log.error("not publishing ${key}: ${unknown} published file(s) failed before their package was known")
@@ -296,7 +318,11 @@ class QuiltObserver implements TraceObserver {
             }
         } catch (Throwable e) {
             reportError("onFlowComplete: could not publish ${key}", e)
-            print("\nNOT PUBLISHED: ${key}: ${e}; see log for details\n")
+            try {
+                print("\nNOT PUBLISHED: ${key}: ${e}; see log for details\n")
+            } catch (Throwable ignored) {
+                // already logged (if logging worked); keep going
+            }
         }
     }
 

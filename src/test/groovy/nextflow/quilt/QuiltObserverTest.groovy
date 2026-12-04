@@ -419,4 +419,59 @@ class QuiltObserverTest extends QuiltSpecification {
         observer.countPublishedPaths() == 0
     }
 
+    void 'onFilePublish never throws even if recording the failure fails, and pushes nothing'() {
+        given:
+        QuiltObserver observer = new QuiltObserver() {
+            @Override
+            protected QuiltPathify makePathify(Path destination) {
+                throw new StackOverflowError()
+            }
+
+            @Override
+            void recordFailedCopy(String key) {
+                throw new OutOfMemoryError('again')
+            }
+        }
+        observer.onFlowCreate(mockSession())
+
+        when:
+        observer.onFilePublish(s3Path('/bkt/pre/suf/out.txt'), null)
+
+        then:
+        noExceptionThrown()
+        !observer.shouldPublish('bucket#package=any%2fpkg')
+    }
+
+    void 'publishPackage never throws, even if the error cannot be printed'() {
+        given: 'an error whose toString fails, as after running out of memory'
+        Throwable unprintable = new OutOfMemoryError() {
+            @Override
+            String toString() {
+                throw new OutOfMemoryError('again')
+            }
+
+            @Override
+            String getMessage() {
+                throw new OutOfMemoryError('again')
+            }
+        }
+        QuiltObserver observer = new QuiltObserver() {
+            @Override
+            protected QuiltProduct makeProduct(QuiltPathify pathify) {
+                throw unprintable
+            }
+        }
+        observer.onFlowCreate(mockSession(true))
+        QuiltPathify target = new QuiltPathify(s3Path('/bkt/pre/unprintable/out.txt'))
+
+        when:
+        observer.publishPackage(target.pkgKey(), target)
+
+        then:
+        noExceptionThrown()
+
+        cleanup:
+        target.pkg.reset()
+    }
+
 }
