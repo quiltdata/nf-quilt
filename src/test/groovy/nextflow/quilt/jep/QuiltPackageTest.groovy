@@ -30,6 +30,8 @@ import groovy.util.logging.Slf4j
 import com.quiltdata.quiltcore.Entry
 import com.quiltdata.quiltcore.Manifest
 import com.quiltdata.quiltcore.key.S3PhysicalKey
+import software.amazon.awssdk.core.exception.SdkClientException
+import software.amazon.awssdk.services.s3.model.S3Exception
 import java.security.MessageDigest
 import groovy.transform.CompileDynamic
 
@@ -461,6 +463,26 @@ class QuiltPackageTest extends QuiltSpecification {
 
     private static String sha256(String text) {
         return MessageDigest.getInstance('SHA-256').digest(text.bytes).encodeHex().toString()
+    }
+
+    void 'isDefiniteRefusal is #expected for #reason'() {
+        expect:
+        QuiltPackage.isDefiniteRefusal(error) == expected
+
+        where:
+        reason                  | error                                                           | expected
+        '403 (wrapped)'         | new IOException('Could not look up bucket', s3Error(403))       | true
+        '404 NoSuchBucket'      | s3Error(404)                                                    | true
+        '400'                   | s3Error(400)                                                    | false
+        'no region header'      | new NoSuchElementException('x-amz-bucket-region')               | false
+        '429 throttled'         | new IOException('wrapped', s3Error(429))                        | false
+        '503 SlowDown'          | new IOException('wrapped', s3Error(503))                        | false
+        'client/network error'  | SdkClientException.create('Unable to load credentials')         | false
+        'plain IOException'     | new IOException('timeout')                                      | false
+    }
+
+    static S3Exception s3Error(int status) {
+        return (S3Exception) S3Exception.builder().statusCode(status).message("status ${status}").build()
     }
 
 }

@@ -26,6 +26,7 @@ import nextflow.quilt.jep.QuiltPackage.RemoteEntry
 //import spock.lang.Ignore
 
 import java.nio.file.Paths
+import java.util.concurrent.atomic.AtomicInteger
 import java.nio.file.Path
 import groovy.transform.CompileDynamic
 
@@ -94,15 +95,17 @@ class QuiltObserverTest extends QuiltSpecification {
 
         when:
         // no source
-        observer.onFilePublish(badPath)
+        observer.onFilePublish(badPath, null)
         then:
         observer.countPublishedPaths() == 0
 
         when:
-        // local path (treated as overlay)
-        observer.onFilePublish(localPath)
+        // local path (not packaged, and its first segment is not checked as a bucket)
+        int checked = observer.countCheckedBuckets()
+        observer.onFilePublish(localPath, null)
         then:
         observer.countPublishedPaths() == 0
+        observer.countCheckedBuckets() == checked
 
         when:
         // valid bucket
@@ -181,7 +184,7 @@ class QuiltObserverTest extends QuiltSpecification {
         given:
         QuiltObserver observer = makeObserver()
         String name = "overlay${System.nanoTime()}"
-        Path destination = Paths.get("/${writeBucket}/test/${name}/run/out.txt")
+        Path destination = s3Path("/${writeBucket}/test/${name}/run/out.txt")
         Path source = Files.createTempFile('out', '.txt')
         Files.writeString(source, 'published output')
 
@@ -196,6 +199,123 @@ class QuiltObserverTest extends QuiltSpecification {
         cleanup:
         pathify?.pkg?.reset()
         Files.deleteIfExists(source)
+    }
+
+    void 'onFilePublish skips a local outdir without checking a bucket'() {
+        given:
+        QuiltObserver observer = makeObserver()
+        Path destination = Paths.get('/mnt/runners/work/output/fastqc/out.txt')
+
+        when:
+        observer.onFilePublish(destination, destination)
+        observer.onFilePublish(destination.resolveSibling('other.txt'), null)
+
+        then:
+        observer.countCheckedBuckets() == 0
+        observer.countPublishedPaths() == 0
+    }
+
+    QuiltPathify stubAccess(String p, AtomicInteger checks, Boolean result) {
+        return new QuiltPathify(s3Path(p)) {
+            @Override
+            Boolean bucketAccess() {
+                checks.incrementAndGet()
+                return result
+            }
+        }
+    }
+
+    void 'isBucketAccessible remembers a definite result for the rest of the run'() {
+        given:
+        QuiltObserver observer = new QuiltObserver()
+        AtomicInteger checks = new AtomicInteger()
+
+        expect:
+        !observer.isBucketAccessible(stubAccess('/bad/pre/suf/a.txt', checks, false))
+        !observer.isBucketAccessible(stubAccess('/bad/pre/suf/b.txt', checks, true))
+        observer.isBucketAccessible(stubAccess('/good/pre/suf/a.txt', checks, true))
+        observer.isBucketAccessible(stubAccess('/good/other/pkg/b.txt', checks, false))
+        checks.get() == 2
+        observer.countCheckedBuckets() == 2
+    }
+
+    void 'isBucketAccessible lets a file through when the check is inconclusive, and retries it'() {
+        given:
+        QuiltObserver observer = new QuiltObserver()
+        AtomicInteger checks = new AtomicInteger()
+
+        expect: 'an inconclusive check does not skip the file, and is not remembered'
+        observer.isBucketAccessible(stubAccess('/flaky/pre/suf/a.txt', checks, null))
+        observer.countCheckedBuckets() == 0
+
+        and: 'the next file checks again, and a definite answer is remembered'
+        !observer.isBucketAccessible(stubAccess('/flaky/pre/suf/b.txt', checks, false))
+        !observer.isBucketAccessible(stubAccess('/flaky/pre/suf/c.txt', checks, null))
+        checks.get() == 2
+    }
+
+    void 'isBucketAccessible stops checking after repeated inconclusive checks'() {
+        given:
+        QuiltObserver observer = new QuiltObserver()
+        AtomicInteger checks = new AtomicInteger()
+
+        when:
+        (1..QuiltObserver.MAX_BUCKET_CHECKS + 2).each { int i ->
+            assert observer.isBucketAccessible(stubAccess("/down/pre/suf/${i}.txt", checks, null))
+        }
+
+        then:
+        checks.get() == QuiltObserver.MAX_BUCKET_CHECKS
+        observer.countCheckedBuckets() == 1
+    }
+
+    // Each result is returned by one bucket check; a Throwable is thrown instead
+    QuiltObserver scriptedObserver(List<Object> results) {
+        Iterator<Object> next = results.iterator()
+        QuiltObserver observer = new QuiltObserver() {
+            @Override
+            protected Boolean checkBucket(QuiltPathify pathify) {
+                Object result = next.next()
+                if (result instanceof Throwable) {
+                    throw (Throwable) result
+                }
+                return (Boolean) result
+            }
+        }
+        observer.onFlowCreate(mockSession())
+        return observer
+    }
+
+    void 'onFilePublish keeps #files outputs, push #verdict, when bucket checks return #results'() {
+        given: 'outputs published to s3://bkt/pre/<pkg>/run/'
+        QuiltObserver observer = scriptedObserver(results)
+        String prefix = "/bkt/pre/scripted${System.nanoTime()}/run"
+        Path work = Files.createTempDirectory('work')
+        List<String> names = (1..results.size()).collect { int i -> "out${i}.txt" }
+
+        when:
+        names.each { String name ->
+            Path source = work.resolve(name)
+            Files.writeString(source, name)
+            observer.onFilePublish(s3Path("${prefix}/${name}"), source)
+        }
+        QuiltPathify pathify = new QuiltPathify(s3Path("${prefix}/out1.txt"))
+
+        then:
+        pathify.pkg.getRemoteEntries().size() == files
+        observer.shouldPublish(pathify.pkgKey()) == (verdict == 'allowed')
+
+        cleanup:
+        pathify?.pkg?.reset()
+        QuiltPackage.deleteDirectory(work)
+
+        where:
+        results                                 | files | verdict
+        [null, true]                            | 2     | 'allowed'  // transient failure, then OK: nothing dropped
+        [null, null]                            | 2     | 'allowed'  // never conclusive: push-time HEADs decide
+        [new NoSuchElementException('x'), true] | 2     | 'allowed'  // check threw: inconclusive, not dropped
+        [false]                                 | 0     | 'blocked'  // refused up front: nothing to push anyway
+        [null, false]                           | 1     | 'blocked'  // refused after an output was added
     }
 
 }

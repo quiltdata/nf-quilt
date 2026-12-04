@@ -49,8 +49,8 @@ import com.quiltdata.quiltcore.Namespace
 import com.quiltdata.quiltcore.Manifest
 import com.quiltdata.quiltcore.S3ClientStore
 import com.quiltdata.quiltcore.key.LocalPhysicalKey
-import com.quiltdata.quiltcore.key.PhysicalKey
 import com.quiltdata.quiltcore.key.S3PhysicalKey
+import software.amazon.awssdk.core.exception.SdkServiceException
 import software.amazon.awssdk.core.sync.RequestBody
 import software.amazon.awssdk.services.s3.S3Client
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest
@@ -240,14 +240,51 @@ class QuiltPackage {
     }
 
     boolean isBucketAccessible() {
-        S3PhysicalKey key = new S3PhysicalKey(bucket, '', null)
+        return bucketAccess() == Boolean.TRUE
+    }
+
+    /**
+     * Whether this package's bucket is reachable with the current credentials.
+     *
+     * The check is a single HeadBucket request (needs `s3:ListBucket`), made by
+     * quiltcore's region lookup. A successful lookup is cached by
+     * S3ClientStore, so checking the same bucket again costs nothing.
+     *
+     * @return true if it is; false if S3 refused it (403 AccessDenied or
+     *   404 NoSuchBucket), which won't change during a run; null if the check
+     *   was inconclusive (any other error, e.g. throttling, 5xx, network,
+     *   throttling, 5xx, network, credentials), so it is worth retrying
+     */
+    Boolean bucketAccess() {
         try {
-            key.listRecursively()
-        } catch (IOException e) {
-            log.error("isBucketAccessible: failed to check $bucket", e)
-            return false
+            S3ClientStore.getClient(bucket)
+        } catch (Exception e) {
+            // Not just SDK/IO errors: quiltcore's region lookup throws
+            // NoSuchElementException when a 301/400 response has no region header
+            Throwable cause = e.cause && e.cause != e ? e.cause : null
+            String reason = cause ? "${e}; caused by ${cause}" : "${e}"
+            if (isDefiniteRefusal(e)) {
+                log.warn("isBucketAccessible: cannot access bucket `$bucket`, skipping it: ${reason}")
+                return false
+            }
+            log.warn("isBucketAccessible: could not check bucket `$bucket`: ${reason}")
+            return null
         }
         return true
+    }
+
+    // Only 403 and 404 are taken as permanent; anything else is retried.
+    // quiltcore handles 301 and 400 itself (it reads the bucket's region from
+    // them), so HeadBucket never surfaces those here. A 403 from clock skew
+    // (RequestTimeTooSkewed) can't be told apart: HeadBucket errors have no body.
+    static boolean isDefiniteRefusal(Throwable e) {
+        for (Throwable t = e; t != null; t = (t.cause == t ? null : t.cause)) {
+            if (t instanceof SdkServiceException) {
+                int status = ((SdkServiceException) t).statusCode()
+                return status == 403 || status == 404
+            }
+        }
+        return false
     }
 
     Path packageDest() {

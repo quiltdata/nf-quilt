@@ -227,4 +227,17 @@ class QuiltSpecification extends Specification {
         return result
     }
 
+    /**
+     * Stand-in for the nf-amazon S3Path Nextflow passes to onFilePublish for an
+     * `s3://` outdir: `s3://` URI, and `/bucket/key` as its string form.
+     */
+    Path s3Path(String bucketAndKey) {
+        String path = bucketAndKey.startsWith('/') ? bucketAndKey : "/${bucketAndKey}"
+        return Stub(Path) {
+            toUri() >> new URI("s3:/${path}")
+            toString() >> path
+            getFileName() >> Paths.get(path).getFileName()
+        }
+    }
+
 }

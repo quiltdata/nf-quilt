@@ -90,6 +90,24 @@ class QuiltPathify  {
         return uri
     }
 
+    /**
+     * Whether nf-quilt packages a published path: a `quilt+s3://` path, a
+     * plain `s3://` path, or a local file named after a Quilt package.
+     * Anything else (a local `--outdir`, `gs://`, `az://`, ...) has no bucket,
+     * so it is skipped rather than having its first path segment checked as one.
+     */
+    static boolean isPackageable(Path path) {
+        if (path in QuiltPath) {
+            return true
+        }
+        String scheme = path.toUri()?.getScheme()
+        if (scheme == 's3' || scheme == QuiltParser.SCHEME) {
+            return true
+        }
+        Path name = path.getFileName()
+        return name != null && QuiltPath.getRootPackage(name.toString()) != null
+    }
+
     static String fragmentEncode(String segment) {
         String once = URLEncoder.encode(segment, 'UTF-8').replace('+', '%20')
         return once.replace('%', '%25')
@@ -223,12 +241,17 @@ class QuiltPathify  {
     }
 
     boolean isBucketAccessible() {
+        return bucketAccess() == Boolean.TRUE
+    }
+
+    /** @see QuiltPackage#bucketAccess(): true, false (definite), or null (retry) */
+    Boolean bucketAccess() {
         // ignore internal publishing from work dir
         if (path.getBucket() == 'home') {
             log.warn('isBucketAccessible: ignoring `home` bucket')
             return false
         }
-        return pkg.isBucketAccessible()
+        return pkg.bucketAccess()
     }
 
     String pkgKey() {
