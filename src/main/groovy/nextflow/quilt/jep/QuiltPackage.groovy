@@ -50,7 +50,6 @@ import com.quiltdata.quiltcore.Manifest
 import com.quiltdata.quiltcore.S3ClientStore
 import com.quiltdata.quiltcore.key.LocalPhysicalKey
 import com.quiltdata.quiltcore.key.S3PhysicalKey
-import software.amazon.awssdk.core.exception.SdkException
 import software.amazon.awssdk.core.exception.SdkServiceException
 import software.amazon.awssdk.core.sync.RequestBody
 import software.amazon.awssdk.services.s3.S3Client
@@ -253,13 +252,15 @@ class QuiltPackage {
      *
      * @return true if it is; false if S3 refused it (403 AccessDenied or
      *   404 NoSuchBucket), which won't change during a run; null if the check
-     *   was inconclusive (other 4xx such as ExpiredToken or clock skew,
+     *   was inconclusive (any other error, e.g. throttling, 5xx, network,
      *   throttling, 5xx, network, credentials), so it is worth retrying
      */
     Boolean bucketAccess() {
         try {
             S3ClientStore.getClient(bucket)
-        } catch (IOException | SdkException e) {
+        } catch (Exception e) {
+            // Not just SDK/IO errors: quiltcore's region lookup throws
+            // NoSuchElementException when a 301/400 response has no region header
             Throwable cause = e.cause && e.cause != e ? e.cause : null
             String reason = cause ? "${e}; caused by ${cause}" : "${e}"
             if (isDefiniteRefusal(e)) {
@@ -272,9 +273,10 @@ class QuiltPackage {
         return true
     }
 
-    // Only 403 and 404 are taken as permanent. Other 4xx can clear up during
-    // a run (400 ExpiredToken, 403 RequestTimeTooSkewed is the exception we
-    // can't tell apart: HeadBucket errors have no body to read a code from)
+    // Only 403 and 404 are taken as permanent; anything else is retried.
+    // quiltcore handles 301 and 400 itself (it reads the bucket's region from
+    // them), so HeadBucket never surfaces those here. A 403 from clock skew
+    // (RequestTimeTooSkewed) can't be told apart: HeadBucket errors have no body.
     static boolean isDefiniteRefusal(Throwable e) {
         for (Throwable t = e; t != null; t = (t.cause == t ? null : t.cause)) {
             if (t instanceof SdkServiceException) {

@@ -71,7 +71,13 @@ class QuiltObserver implements TraceObserver {
         if (known != null) {
             return known
         }
-        Boolean result = checkBucket(pathify)
+        Boolean result
+        try {
+            result = checkBucket(pathify)
+        } catch (Exception e) {
+            log.warn("isBucketAccessible: could not check bucket `$bucket`: $e")
+            result = null
+        }
         if (result == null) {
             int failures = bucketCheckFailures.merge(bucket, 1) { Integer a, Integer b -> a + b }
             if (failures < MAX_BUCKET_CHECKS) {
@@ -138,9 +144,9 @@ class QuiltObserver implements TraceObserver {
         QuiltPathify pathify = new QuiltPathify(destination)
         if (!isBucketAccessible(pathify)) {
             log.debug("onFilePublish.isBucketAccessible[false]: $pathify")
-            // Refused only after this package already has outputs: don't push it partial
-            if (pathify.isOverlay && pathify.pkgKey() in publishedPaths) {
-                log.error("onFilePublish: cannot add $destination to $pathify: bucket is not accessible")
+            // If other outputs of this package were (or are being) added, don't
+            // push it partial. Harmless otherwise: only published packages are pushed.
+            if (pathify.isOverlay) {
                 recordFailedCopy(pathify.pkgKey())
             }
             return

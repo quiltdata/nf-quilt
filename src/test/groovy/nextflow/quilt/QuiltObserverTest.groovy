@@ -269,12 +269,17 @@ class QuiltObserverTest extends QuiltSpecification {
         observer.countCheckedBuckets() == 1
     }
 
-    QuiltObserver scriptedObserver(List<Boolean> results) {
-        Iterator<Boolean> next = results.iterator()
+    // Each result is returned by one bucket check; a Throwable is thrown instead
+    QuiltObserver scriptedObserver(List<Object> results) {
+        Iterator<Object> next = results.iterator()
         QuiltObserver observer = new QuiltObserver() {
             @Override
             protected Boolean checkBucket(QuiltPathify pathify) {
-                return next.next()
+                Object result = next.next()
+                if (result instanceof Throwable) {
+                    throw (Throwable) result
+                }
+                return (Boolean) result
             }
         }
         observer.onFlowCreate(mockSession())
@@ -305,11 +310,12 @@ class QuiltObserverTest extends QuiltSpecification {
         QuiltPackage.deleteDirectory(work)
 
         where:
-        results         | files | verdict
-        [null, true]    | 2     | 'allowed'         // transient failure, then OK: nothing dropped
-        [null, null]    | 2     | 'allowed'         // never conclusive: push-time HEADs decide
-        [false]         | 0     | 'allowed'         // refused up front: nothing to push
-        [null, false]   | 1     | 'blocked'         // refused after an output was added
+        results                                 | files | verdict
+        [null, true]                            | 2     | 'allowed'  // transient failure, then OK: nothing dropped
+        [null, null]                            | 2     | 'allowed'  // never conclusive: push-time HEADs decide
+        [new NoSuchElementException('x'), true] | 2     | 'allowed'  // check threw: inconclusive, not dropped
+        [false]                                 | 0     | 'blocked'  // refused up front: nothing to push anyway
+        [null, false]                           | 1     | 'blocked'  // refused after an output was added
     }
 
 }
