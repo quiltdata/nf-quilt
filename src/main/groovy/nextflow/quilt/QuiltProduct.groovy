@@ -59,10 +59,6 @@ class QuiltProduct {
     public final static String KEY_README = 'readme'
     public final static String KEY_SUMMARIZE = 'summarize'
     public final static String KEY_EXCLUDE = 'exclude'
-    // Files nf-quilt writes, relative to the outdir (see writeMapToPackage)
-    public final static List<String> GENERATED_FILES = [
-        README_FILE, SUMMARY_FILE, 'nf-quilt/config.json', 'nf-quilt/params.json', 'nf-quilt/workflow.json',
-    ]
 
 /* groovylint-disable-next-line GStringExpressionWithinString */
     private final static String DEFAULT_MSG = '''
@@ -162,6 +158,8 @@ ${nextflow}
     protected final String outdirPrefix
 
     protected final Map metadata
+    // Package keys of the metadata files written by writeMapToPackage
+    protected final Set<String> generatedKeys = Collections.synchronizedSet(new TreeSet<String>())
     protected final Expando flags = new Expando([
         catalog: false,
         exclude: false,
@@ -360,6 +358,7 @@ ${nextflow}
 
     String writeMapToPackage(Map map, String prefix) {
         String filename = prefixedPath("nf-quilt/${prefix}.json")
+        generatedKeys.add(filename)
         log.debug("writeMapToPackage[$prefix]: ${filename}")
         try {
             writeString(toJson(map), pkg, filename)
@@ -542,8 +541,9 @@ ${nextflow}
         return keys
     }
 
+    // Files nf-quilt writes: README, summary, and whatever writeMapToPackage wrote
     boolean isGenerated(String key) {
-        return key in GENERATED_FILES.collect { String file -> prefixedPath(file) }
+        return key == prefixedPath(README_FILE) || key == prefixedPath(SUMMARY_FILE) || generatedKeys.contains(key)
     }
 
     /** Leave files matching `exclude` out of the pushed package (and its summary). */

@@ -570,13 +570,14 @@ class QuiltProductTest extends QuiltSpecification {
     @IgnoreIf({ System.getProperty('os.name').toLowerCase().contains('windows') })
     void 'exclude leaves matching files out of the package and its summary'() {
         given:
-        QuiltProduct product = makeConfigProduct([exclude: '*.bam,tmp/**,*.md'])
+        QuiltProduct product = makeConfigProduct([exclude: '*.bam,tmp/**,*.md,*.json'])
         product.pkg.reset()
-        ['keep.md', 'a.bam', 'sub/b.bam', 'tmp/x.txt', 'sub/tmp/y.txt', 'keep.txt', 'nf-quilt/params.json',
+        ['keep.md', 'a.bam', 'sub/b.bam', 'tmp/x.txt', 'sub/tmp/y.txt', 'keep.txt', 'data.json',
          'nf-quilt/sample.bam'].each {
             String key -> QuiltProduct.writeString(key, product.pkg, key)
         }
         product.writeReadme('msg')
+        product.writeMapToPackage([run: 1], 'extra')
         product.pkg.addRemoteEntry('sub/c.bam', 'pre/suf/sub/c.bam')
         product.pkg.addRemoteEntry('report.html', 'pre/suf/report.html')
 
@@ -584,7 +585,7 @@ class QuiltProductTest extends QuiltSpecification {
         Set<String> excluded = product.excludeFiles()
 
         then: 'name globs match at any depth, path globs from the outdir; generated files are kept'
-        excluded == ['a.bam', 'keep.md', 'nf-quilt/sample.bam', 'sub/b.bam', 'sub/c.bam', 'tmp/x.txt'] as Set
+        excluded == ['a.bam', 'data.json', 'keep.md', 'nf-quilt/sample.bam', 'sub/b.bam', 'sub/c.bam', 'tmp/x.txt'] as Set
         product.pkg.getExcludedKeys() == excluded
 
         when:
