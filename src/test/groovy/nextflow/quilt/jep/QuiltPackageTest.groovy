@@ -335,6 +335,48 @@ class QuiltPackageTest extends QuiltSpecification {
     }
 
     @IgnoreIf({ env.WRITE_BUCKET ==  null })
+    void 'push leaves out excluded outputs without reading them from S3'() {
+        given: 'one published output kept, others excluded and never published (a HEAD would fail the push)'
+        QuiltPackage opkg = writeablePackage("remote-exclude-${timestamp}")
+        String prefix = opkg.getPackageName()
+        new S3PhysicalKey(writeBucket, "${prefix}/run/keep.txt", null).putBytes('kept'.bytes)
+        opkg.addRemoteEntry('run/keep.txt', "${prefix}/run/keep.txt")
+        opkg.addRemoteEntry('run/drop.bam', "${prefix}/run/never-published.bam")
+        opkg.addRemoteEntry('run/sub/drop.bam', "${prefix}/run/sub/never-published.bam")
+        Files.writeString(opkg.packageDest().resolve(QuiltProduct.README_FILE), 'generated')
+        Files.createDirectories(opkg.packageDest().resolve('run/sub'))
+        Files.writeString(opkg.packageDest().resolve('run/sub/local.bam'), 'staged')
+        opkg.excludeKeys(['run/drop.bam', 'run/sub/drop.bam', 'run/sub/local.bam'])
+
+        when:
+        Manifest pushed = opkg.push('exclude', [:])
+
+        then:
+        pushed.getEntries().keySet() == [QuiltProduct.README_FILE, 'run/keep.txt'] as Set
+
+        cleanup:
+        opkg?.reset()
+    }
+
+    @IgnoreIf({ env.WRITE_BUCKET ==  null })
+    void 'push with every published output excluded uploads only local files'() {
+        given:
+        QuiltPackage opkg = writeablePackage("remote-exclude-all-${timestamp}")
+        opkg.addRemoteEntry('run/drop.bam', "${opkg.getPackageName()}/run/never-published.bam")
+        Files.writeString(opkg.packageDest().resolve(QuiltProduct.README_FILE), 'generated')
+        opkg.excludeKeys(['run/drop.bam'])
+
+        when:
+        Manifest pushed = opkg.push('exclude all', [:])
+
+        then:
+        pushed.getEntries().keySet() == [QuiltProduct.README_FILE] as Set
+
+        cleanup:
+        opkg?.reset()
+    }
+
+    @IgnoreIf({ env.WRITE_BUCKET ==  null })
     void 'should fail push when a published output is missing'() {
         given:
         QuiltPackage opkg = writeablePackage("remote-missing-${timestamp}")

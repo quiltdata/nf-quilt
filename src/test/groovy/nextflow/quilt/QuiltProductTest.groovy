@@ -572,7 +572,8 @@ class QuiltProductTest extends QuiltSpecification {
         given:
         QuiltProduct product = makeConfigProduct([exclude: '*.bam,tmp/**,*.md'])
         product.pkg.reset()
-        ['keep.md', 'a.bam', 'sub/b.bam', 'tmp/x.txt', 'sub/tmp/y.txt', 'keep.txt', 'nf-quilt/params.json'].each {
+        ['keep.md', 'a.bam', 'sub/b.bam', 'tmp/x.txt', 'sub/tmp/y.txt', 'keep.txt', 'nf-quilt/params.json',
+         'nf-quilt/sample.bam'].each {
             String key -> QuiltProduct.writeString(key, product.pkg, key)
         }
         product.writeReadme('msg')
@@ -583,7 +584,7 @@ class QuiltProductTest extends QuiltSpecification {
         Set<String> excluded = product.excludeFiles()
 
         then: 'name globs match at any depth, path globs from the outdir; generated files are kept'
-        excluded == ['a.bam', 'keep.md', 'sub/b.bam', 'sub/c.bam', 'tmp/x.txt'] as Set
+        excluded == ['a.bam', 'keep.md', 'nf-quilt/sample.bam', 'sub/b.bam', 'sub/c.bam', 'tmp/x.txt'] as Set
         product.pkg.getExcludedKeys() == excluded
 
         when:

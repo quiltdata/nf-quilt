@@ -217,16 +217,20 @@ class QuiltPackage {
         }
     }
 
-    /** {@code m} without the given keys, or {@code m} itself if none are in it. */
+    /**
+     * {@code m} without the given `/`-separated keys, or {@code m} itself if
+     * none are in it. BuildFromDir keys use the OS separator (`sub\\a` on Windows).
+     */
     static Manifest withoutKeys(Manifest m, Set<String> keys) {
+        Closure<Boolean> excluded = { String key -> keys.contains(key.replace('\\', '/')) }
         SortedMap<String,Entry> entries = m.getEntries()
-        if (keys.isEmpty() || !entries.keySet().any { String key -> keys.contains(key) }) {
+        if (keys.isEmpty() || !entries.keySet().any(excluded)) {
             return m
         }
         Manifest.Builder builder = Manifest.builder()
         builder.setMetadata(m.getMetadata())
         entries.each { String key, Entry entry ->
-            if (!keys.contains(key)) {
+            if (!excluded(key)) {
                 builder.addEntry(key, entry)
             }
         }

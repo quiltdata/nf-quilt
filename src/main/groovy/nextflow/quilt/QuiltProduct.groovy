@@ -59,6 +59,10 @@ class QuiltProduct {
     public final static String KEY_README = 'readme'
     public final static String KEY_SUMMARIZE = 'summarize'
     public final static String KEY_EXCLUDE = 'exclude'
+    // Files nf-quilt writes, relative to the outdir (see writeMapToPackage)
+    public final static List<String> GENERATED_FILES = [
+        README_FILE, SUMMARY_FILE, 'nf-quilt/config.json', 'nf-quilt/params.json', 'nf-quilt/workflow.json',
+    ]
 
 /* groovylint-disable-next-line GStringExpressionWithinString */
     private final static String DEFAULT_MSG = '''
@@ -539,8 +543,7 @@ ${nextflow}
     }
 
     boolean isGenerated(String key) {
-        return key == prefixedPath(README_FILE) || key == prefixedPath(SUMMARY_FILE) ||
-            key.startsWith(prefixedPath('nf-quilt/'))
+        return key in GENERATED_FILES.collect { String file -> prefixedPath(file) }
     }
 
     /** Leave files matching `exclude` out of the pushed package (and its summary). */
