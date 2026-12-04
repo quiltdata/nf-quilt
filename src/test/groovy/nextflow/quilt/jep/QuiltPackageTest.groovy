@@ -485,4 +485,35 @@ class QuiltPackageTest extends QuiltSpecification {
         return (S3Exception) S3Exception.builder().statusCode(status).message("status ${status}").build()
     }
 
+    void 'withoutKeys drops excluded entries from a manifest'() {
+        given:
+        Path dir = Files.createTempDirectory('exclude')
+        ['keep.txt', 'drop.bam', 'sub/drop.bam'].each { String key ->
+            Path file = dir.resolve(key)
+            Files.createDirectories(file.getParent())
+            Files.writeString(file, key)
+        }
+        Manifest m = Manifest.BuildFromDir(dir, [:], null)
+
+        expect:
+        QuiltPackage.withoutKeys(m, ['drop.bam', 'sub/drop.bam'] as Set).getEntries().keySet() == ['keep.txt'] as Set
+        QuiltPackage.withoutKeys(m, [] as Set).is(m)
+        QuiltPackage.withoutKeys(m, ['absent.txt'] as Set).is(m)
+
+        cleanup:
+        QuiltPackage.deleteDirectory(dir)
+    }
+
+    void 'excludeKeys is cleared by reset'() {
+        when:
+        pkg.excludeKeys(['a.bam', 'b.bam'])
+        then:
+        pkg.getExcludedKeys() == ['a.bam', 'b.bam'] as Set
+
+        when:
+        pkg.reset()
+        then:
+        pkg.getExcludedKeys().isEmpty()
+    }
+
 }

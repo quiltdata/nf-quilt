@@ -58,6 +58,7 @@ class QuiltProduct {
     public final static String KEY_QUILT = 'quilt'
     public final static String KEY_README = 'readme'
     public final static String KEY_SUMMARIZE = 'summarize'
+    public final static String KEY_EXCLUDE = 'exclude'
 
 /* groovylint-disable-next-line GStringExpressionWithinString */
     private final static String DEFAULT_MSG = '''
@@ -159,6 +160,7 @@ ${nextflow}
     protected final Map metadata
     protected final Expando flags = new Expando([
         catalog: false,
+        exclude: false,
         force: false,
         message: DEFAULT_MSG,
         meta: true,
@@ -372,6 +374,7 @@ ${nextflow}
         try {
             String message = compileMessage()
             writeReadme(message)
+            excludeFiles()
             writeSummarize()
             def rc = pkg.push(message, metadata)
             log.debug("publish.pushed: ${rc}")
@@ -454,10 +457,17 @@ ${nextflow}
      * package folder and the published outputs it references (overlay mode).
      */
     List<Path> match(String glob, String base = '') throws IOException {
+        PathMatcher pathMatcher = FileSystems.getDefault().getPathMatcher("glob:${glob}")
+        return filesUnder(base).findAll { Path rel -> pathMatcher.matches(rel) }
+    }
+
+    /**
+     * Every file in the package below {@code base}, relative to it: files in
+     * packageDest() and published outputs referenced in place.
+     */
+    List<Path> filesUnder(String base = '') throws IOException {
         String dir = pkg.packageDest()
         Path folder = base ? Paths.get(dir, base.split('/') as String[]) : Paths.get(dir)
-        FileSystem fs = FileSystems.getDefault()
-        PathMatcher pathMatcher = fs.getPathMatcher("glob:${glob}")
         Set<Path> matches = new LinkedHashSet<Path>()
 
         if (Files.isDirectory(folder)) {
@@ -466,10 +476,7 @@ ${nextflow}
                 @Override
                 FileVisitResult visitFile(Path path,
                         BasicFileAttributes attrs) throws IOException {
-                    Path rel = folder.relativize(path)
-                    if (pathMatcher.matches(rel)) {
-                        matches.add(rel)
-                    }
+                    matches.add(folder.relativize(path))
                     return FileVisitResult.CONTINUE
                         }
 
@@ -485,13 +492,66 @@ ${nextflow}
         String keyPrefix = base ? "${base}/" : ''
         pkg.getRemoteEntries().keySet().each { String key ->
             if (key.startsWith(keyPrefix)) {
-                Path rel = Paths.get('', key.substring(keyPrefix.length()).split('/'))
-                if (pathMatcher.matches(rel)) {
-                    matches.add(rel)
-                }
+                matches.add(Paths.get('', key.substring(keyPrefix.length()).split('/')))
             }
         }
         return matches.toList()
+    }
+
+    /**
+     * `exclude` globs, from a comma-separated string or a list; none if unset or false.
+     */
+    List<String> excludeGlobs() {
+        Object value = flags.getProperty(KEY_EXCLUDE)
+        if (value == null || value == false) {
+            return []
+        }
+        Collection items = (value in Collection) ? (Collection) value : value.toString().split(',').toList()
+        return items.collect { Object item -> item.toString().trim() }.findAll { String glob -> glob } as List<String>
+    }
+
+    /**
+     * Package keys of files below the outdir that match an `exclude` glob.
+     * A glob containing `/` matches the path relative to the outdir (like
+     * `summarize`); one without matches the file name at any depth, so
+     * `*.bam` excludes every BAM. nf-quilt's own files are never excluded.
+     */
+    Set<String> excludedKeys() {
+        List<String> globs = excludeGlobs()
+        Set<String> keys = new TreeSet<String>()
+        if (globs.isEmpty()) {
+            return keys
+        }
+        FileSystem fs = FileSystems.getDefault()
+        List<PathMatcher> byPath = globs.findAll { String g -> g.contains('/') }
+            .collect { String g -> fs.getPathMatcher("glob:${g}") }
+        List<PathMatcher> byName = globs.findAll { String g -> !g.contains('/') }
+            .collect { String g -> fs.getPathMatcher("glob:${g}") }
+        filesUnder(outdirPrefix).each { Path rel ->
+            String key = prefixedPath(rel.collect { Path name -> name.toString() }.join('/'))
+            boolean matched = byPath.any { PathMatcher m -> m.matches(rel) } ||
+                byName.any { PathMatcher m -> m.matches(rel.getFileName()) }
+            if (matched && !isGenerated(key)) {
+                keys.add(key)
+            }
+        }
+        return keys
+    }
+
+    boolean isGenerated(String key) {
+        return key == prefixedPath(README_FILE) || key == prefixedPath(SUMMARY_FILE) ||
+            key.startsWith(prefixedPath('nf-quilt/'))
+    }
+
+    /** Leave files matching `exclude` out of the pushed package (and its summary). */
+    Set<String> excludeFiles() {
+        Set<String> keys = excludedKeys()
+        if (!keys.isEmpty()) {
+            log.info("exclude: leaving ${keys.size()} file(s) out of ${pkg}")
+            log.debug("exclude: ${keys}")
+            pkg.excludeKeys(keys)
+        }
+        return keys
     }
 
     List<Map> writeSummarize() {
@@ -504,7 +564,10 @@ ${nextflow}
         String[] wildcards = summarize.split(',')
         wildcards.each { wildcard ->
             // Only this run's files; entries are relative to the summarize file's folder
-            List<Path> paths = match(wildcard, outdirPrefix)
+            Set<String> excluded = pkg.getExcludedKeys()
+            List<Path> paths = match(wildcard, outdirPrefix).findAll { Path path ->
+                !excluded.contains(prefixedPath(path.collect { Path name -> name.toString() }.join('/')))
+            }
             log.debug("writeSummarize: ${paths.size()} matches for ${wildcard}")
             paths.each { path ->
                 String filename = path.getFileName()

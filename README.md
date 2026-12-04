@@ -135,6 +135,14 @@ the behavior of the plugin:
 
 - **catalog**: specify the DNS hostname of the Quilt catalog to use (default:
   None)
+- **exclude**: glob patterns (a list, or a comma-separated string) for
+  published files to leave out of the package (default: none). A pattern
+  without `/` matches the file name at any depth (`*.bam` excludes every BAM);
+  a pattern with `/` matches the path relative to the folder `--outdir` points
+  to, like `summarize` (`tmp/**`). nf-quilt's own files (README, summary,
+  `nf-quilt/*.json`) are never excluded. With an `s3://` outdir, excluded files
+  stay where they were published; with a `quilt+s3://` outdir they are not
+  uploaded anywhere.
 - **force**: completely replace the existing package, rather than updating it
   (default: `false`)
 - **meta**: specify a map of metadata to add to the package (default: `{}`)
