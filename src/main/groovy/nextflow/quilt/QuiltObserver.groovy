@@ -317,11 +317,12 @@ class QuiltObserver implements TraceObserver {
                 makeProduct(pathify)
             }
         } catch (Throwable e) {
-            reportError("onFlowComplete: could not publish ${key}", e)
+            // Even building the message can fail (e.g. out of memory); keep going to the next package
             try {
+                reportError("onFlowComplete: could not publish ${key}", e)
                 print("\nNOT PUBLISHED: ${key}: ${e}; see log for details\n")
             } catch (Throwable ignored) {
-                // already logged (if logging worked); keep going
+                // nothing left to do safely
             }
         }
     }
