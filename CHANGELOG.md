@@ -3,7 +3,7 @@
 ## [Unreleased]
 
 - A packaging error never fails the workflow (#364). Nextflow aborts the run if a publish callback throws anything other than an `Exception` (e.g. `NoClassDefFoundError`, `StackOverflowError`), and does not guard `onFlowCreate` at all; nf-quilt now catches everything in its callbacks, logs it at ERROR, and lets the run continue
-  - An `s3://` outdir package that may be missing an output because of such an error is not pushed (`NOT PUBLISHED: ...`), rather than pushed incomplete
+  - An `s3://` outdir package that may be missing an output because of such an error is not pushed (`NOT PUBLISHED: ...`), rather than pushed incomplete; if the failed output can't be traced to a package, no package is pushed
   - At the end of the run, one package failing to publish no longer stops the others, and failures before the push (e.g. collecting metadata) are logged at ERROR instead of Nextflow's DEBUG
 
 ## [1.1.2] 2026-12-03

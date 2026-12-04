@@ -331,8 +331,8 @@ class QuiltObserverTest extends QuiltSpecification {
 
         then:
         noExceptionThrown()
-        !observer.shouldPublish(new QuiltPathify(s3Path(failing)).pkgKey(), true)
-        observer.shouldPublish(new QuiltPathify(s3Path(other)).pkgKey(), true)
+        !observer.shouldPublish(new QuiltPathify(s3Path(failing)).pkgKey())
+        observer.shouldPublish(new QuiltPathify(s3Path(other)).pkgKey())
 
         cleanup:
         new QuiltPathify(s3Path(failing)).pkg.reset()
@@ -340,7 +340,7 @@ class QuiltObserverTest extends QuiltSpecification {
         Files.deleteIfExists(source)
     }
 
-    void 'onFilePublish blocks s3 outdir packages when a file fails before its package is known'() {
+    void 'onFilePublish blocks every package when an s3 file fails before its package is known'() {
         given:
         QuiltObserver observer = new QuiltObserver() {
             @Override
@@ -353,10 +353,23 @@ class QuiltObserverTest extends QuiltSpecification {
         when:
         observer.onFilePublish(s3Path('/bkt/pre/suf/out.txt'), null)
 
+        then: 'even one first registered from a quilt+s3 outdir, which may also get s3 outputs'
+        noExceptionThrown()
+        !observer.shouldPublish('bucket#package=quilt%2fpkg')
+
+        when: 'a quilt+s3 file failing before its package is known is already staged'
+        QuiltObserver quiltOnly = new QuiltObserver() {
+            @Override
+            protected QuiltPathify makePathify(Path destination) {
+                throw new StackOverflowError()
+            }
+        }
+        quiltOnly.onFlowCreate(mockSession())
+        quiltOnly.onFilePublish(QuiltPathFactory.parse(SpecURI()), null)
+
         then:
         noExceptionThrown()
-        observer.shouldPublish('quilt+s3://bucket#package=quilt%2fpkg', false)
-        !observer.shouldPublish('quilt+s3://bucket#package=quilt%2fpkg', true)
+        quiltOnly.shouldPublish('bucket#package=quilt%2fpkg')
     }
 
     void 'onFlowComplete never throws, and one failing package does not stop the others'() {

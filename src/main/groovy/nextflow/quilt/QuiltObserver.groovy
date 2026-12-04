@@ -173,7 +173,8 @@ class QuiltObserver implements TraceObserver {
     /**
      * A published file nf-quilt failed on. For an `s3://` outdir the observer
      * is what adds the file to its package, so the package is not pushed. If
-     * the file can't be traced to a package, no `s3://` outdir package is.
+     * the file can't be traced to a package, no package is: a package's first
+     * file may have come from a `quilt+s3://` outdir, so any could be missing it.
      * (A `quilt+s3://` file is already in its package's staging folder.)
      */
     void failedPublish(Path destination, QuiltPathify pathify, Throwable e) {
@@ -189,7 +190,7 @@ class QuiltObserver implements TraceObserver {
                 return
             }
         } catch (Throwable ignored) {
-            // can't tell which package (or kind of outdir): block every s3:// outdir package
+            // can't tell which package (or kind of outdir): block every package
             key = UNKNOWN_PACKAGE
         }
         recordFailedCopy(key)
@@ -257,7 +258,7 @@ class QuiltObserver implements TraceObserver {
      * Don't push a package that is missing outputs: a partial package with a
      * SUCCESS message is worse than none.
      */
-    boolean shouldPublish(String key, boolean overlay = false) {
+    boolean shouldPublish(String key) {
         int failed = countFailedCopies(key)
         if (failed > 0) {
             log.error("not publishing ${key}: ${failed} published file(s) could not be added to the package")
@@ -265,7 +266,7 @@ class QuiltObserver implements TraceObserver {
             return false
         }
         int unknown = countFailedCopies(UNKNOWN_PACKAGE)
-        if (overlay && unknown > 0) {
+        if (unknown > 0) {
             log.error("not publishing ${key}: ${unknown} published file(s) failed before their package was known")
             print("\nNOT PUBLISHED: ${key} may be missing ${unknown} output(s); see errors above\n")
             return false
@@ -290,7 +291,7 @@ class QuiltObserver implements TraceObserver {
     // One package's failure doesn't stop the others
     void publishPackage(String key, QuiltPathify pathify) {
         try {
-            if (shouldPublish(key, pathify.isOverlay)) {
+            if (shouldPublish(key)) {
                 makeProduct(pathify)
             }
         } catch (Throwable e) {
